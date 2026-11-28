@@ -208,6 +208,28 @@ test("agy denied and empty success are failures, with capped stdout and stderr",
     if (code === 1) assert.equal(run.error.length, 2000);
   }
 });
+test("agy quota carries nextAt and plan-only replies are their own status through wait and fleet_status", async t => {
+  const f = fixture(t), nextAt = "2026-11-28T13:53:00.000Z";
+  const quota = await reserve(f, { backend: "agy", minChars: 500 });
+  const limited = await runAskJob(quota.directory, { env: f.env, spawnBackend: backendFake(({ args, child }) => {
+    assert.deepEqual(args.slice(args.indexOf("--min-chars"), args.indexOf("--min-chars") + 2), ["--min-chars", "500"]);
+    finish(child, "", `quota: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h23m0s. (resets at ${nextAt})\n`, 4);
+  }) });
+  assert.equal(limited.status, "limit"); assert.equal(limited.nextAt, nextAt); assert.match(limited.error, /^quota: Individual quota reached/);
+  const [row] = await waitRuns([quota.result.runId], { env: f.env });
+  assert.equal(row.status, "limit"); assert.equal(row.nextAt, nextAt);
+  const status = (await callTool("fleet_status", { runId: quota.result.runId }, { env: f.env })).value;
+  assert.equal(status.status, "limit"); assert.equal(status.nextAt, nextAt); assert.match(status.error, /resets at/);
+
+  const plan = await reserve(f, { backend: "agy" }), reply = "Plan:\n1. Read.\n2. Write.\n\nApprove the plan and I will output the essay.\n";
+  const planned = await runAskJob(plan.directory, { env: f.env, spawnBackend: backendFake(({ child }) => finish(child, reply, "plan: agy replied with a plan or a question instead of the answer (asks to approve the plan)\n", 6)) });
+  assert.equal(planned.status, "plan_only"); assert.match(planned.error, /^plan: /);
+  assert.equal(fs.readFileSync(path.join(plan.directory, "answer.txt"), "utf8"), reply, "the reply is kept for inspection");
+  const [planRow] = await waitRuns([plan.result.runId], { env: f.env });
+  assert.equal(planRow.status, "plan_only"); assert.equal(planRow.answer, reply);
+  assert.equal((await callTool("fleet_status", { runId: plan.result.runId }, { env: f.env })).value.status, "plan_only");
+  assert.throws(() => validateAsk({ backend: "agy", prompt: "x", cwd: f.root, minChars: 0 }, { env: f.env }), /minChars must be a positive integer/);
+});
 test("DeepSeek collects final events and session while preserving NDJSON", async t => {
   const f = fixture(t), { directory } = await reserve(f, { backend: "deepseek" });
   const text = '{"type":"tool_call","name":"read"}\n{"type":"final","text":"first","session_id":"dsh-session"}\n{"type":"final","content":[{"text":"second"}]}\n';

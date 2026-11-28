@@ -82,11 +82,79 @@ export async function codexImage(argv) {
   catch (e) { fs.appendFileSync(log, e.message + '\n'); }
   fs.appendFileSync(log, `\nexit ${code}\n`); return code;
 }
-export const preamble = 'Use only your file-reading tool to open files. Never run shell or terminal commands.';
-export function classifyAgy(result, schema = false) {
-  let data;
-  try { data = JSON.parse(result.stdout); } catch {}
-  if (quotaLimited(`${JSON.stringify(data?.error ?? "")}\n${result.stderr}`)) return { code: 4, out: "", err: `${data?.error ? JSON.stringify(data.error) : result.stderr}\n` };
+// agy's --mode plan is Antigravity's plan workflow: left alone it may research, write implementation_plan.md and
+// stop to ask for approval. The second sentence asks for the answer itself; planOnly() catches the cases it misses.
+export const preamble = 'Use only your file-reading tool to open files. Never run shell or terminal commands. ' +
+  'Give your complete answer in this reply: do not write an implementation plan, ask for approval or ask questions first.';
+// agy-run exit codes: 0 answer, 1 error, 3 denied, 4 quota, 6 plan-only (a plan or question instead of the answer).
+export const AGY_EXIT = { done: 0, failed: 1, denied: 3, limit: 4, plan_only: 6 };
+// Windows caps a whole command line at 32,767 characters, so a long prompt goes to agy on stdin instead
+// (agy reads stdin only with --input-format stream-json; text mode ignores it).
+export const AGY_ARGV_PROMPT_MAX = 16_000;
+export function agyCommand(prompt, opts = {}) {
+  const timeout = positive(opts.timeout ?? 600, 'timeout');
+  const text = opts['no-preamble'] ? prompt : `${preamble}\n\n${prompt}`;
+  const stdin = Boolean(opts.stdin) || text.length > AGY_ARGV_PROMPT_MAX;
+  const args = stdin ? ['--input-format', 'stream-json', '--output-format', 'stream-json'] : ['-p', text, '--output-format', 'json'];
+  args.push('--mode', 'plan', '--print-timeout', `${timeout}s`);
+  if (opts.model) args.push('--model', opts.model);
+  if (opts['json-schema']) args.push('--json-schema', opts['json-schema']);
+  for (const dir of opts['add-dir'] ?? []) args.push('--add-dir', path.resolve(dir));
+  return { args, input: stdin ? JSON.stringify({ event: 'user', message: { content: text } }) + '\n' : '', timeout, stdin };
+}
+// --output-format json prints one object; stream-json prints events and ends with {"event":"result","result":{…}},
+// whose result has the same shape as the json object.
+export function agyData(stdout) {
+  try { const data = JSON.parse(stdout); if (data && typeof data === 'object' && !Array.isArray(data)) return data; } catch {}
+  let found;
+  for (const line of String(stdout ?? '').split(/\r?\n/)) {
+    try { const event = JSON.parse(line); if (event?.event === 'result' && event.result && typeof event.result === 'object') found = event.result; } catch {}
+  }
+  return found;
+}
+// "Resets in 4h23m0s" (a Go duration) → seconds.
+export function agyResetSeconds(text) {
+  const match = /\bResets in\s+((?:\d+(?:\.\d+)?(?:h|m(?!s)|s|ms))+)/i.exec(String(text ?? ''));
+  if (!match) return null;
+  let seconds = 0;
+  for (const [, n, unit] of match[1].matchAll(/(\d+(?:\.\d+)?)(ms|h|m|s)/gi)) seconds += Number(n) * { h: 3600, m: 60, s: 1, ms: 0.001 }[unit.toLowerCase()];
+  return Math.round(seconds);
+}
+const agyQuota = text => quotaLimited(text) || /\bindividual quota reached\b/i.test(text);
+const strongPlan = [
+  [/implementation_plan\.md/i, 'links implementation_plan.md'],
+  [/\b(?:once|if|when|after) you(?:'ve| have)? (?:approve|approved|give (?:the|your) go-ahead)\b/i, 'waits for approval'],
+  [/\bapprove (?:the|this|my) (?:implementation )?plan\b[^.\n]{0,80}\bI(?:'ll| will)\b/i, 'asks to approve the plan'],
+  [/\b(?:please|kindly) (?:approve|review and approve)\b/i, 'asks for approval'],
+  [/\bplan for you to (?:approve|review)\b/i, 'asks for approval'],
+  [/\bawaiting (?:your )?(?:approval|confirmation|go-ahead)\b/i, 'waits for approval'],
+];
+const weakPlan = [
+  [/\b(?:shall|should|may) I (?:proceed|go ahead|continue|start|begin)\b/i, 'asks whether to proceed'],
+  [/\bwould you like me to (?:proceed|go ahead|continue|start|begin|output|produce|write|draft|implement|execute)\b/i, 'asks whether to proceed'],
+  [/\bwhat would you like (?:me )?to (?:build|change|do)\b/i, 'asks what to do'],
+  [/\b(?:if|once) you confirm\b|\bplease confirm\b/i, 'waits for confirmation'],
+];
+// A reply that is a plan or a question instead of the answer. Approval requests come at the end, so only the
+// last 1,200 characters are checked, and a closing "would you like me to…" offer counts only on a short reply
+// or one that mentions its own (implementation) plan. minChars is the caller's own expectation of length.
+export function planOnly(response, { minChars } = {}) {
+  const text = String(response ?? '').trim(), tail = text.slice(-1200);
+  const strong = strongPlan.find(([pattern], i) => pattern.test(i === 0 ? text : tail));
+  if (strong) return strong[1];
+  const weak = weakPlan.find(([pattern]) => pattern.test(tail));
+  if (weak && (text.length < 1500 || /\b(?:implementation plan|my plan|plan (?:below|above))\b/i.test(text))) return weak[1];
+  if (minChars && text.length < minChars) return `reply is ${text.length} characters, expected at least ${minChars}`;
+  return null;
+}
+export function classifyAgy(result, schema = false, { now = Date.now(), minChars } = {}) {
+  const data = agyData(result.stdout);
+  const diagnostic = `${JSON.stringify(data?.error ?? '')}\n${result.stderr ?? ''}`;
+  if (agyQuota(diagnostic)) {
+    const message = (typeof data?.error === 'string' ? data.error : data?.error ? JSON.stringify(data.error) : String(result.stderr ?? '').split(/\r?\n/).find(line => line.trim()) ?? '').replace(/^error:\s*/i, '').trim();
+    const seconds = agyResetSeconds(diagnostic), quota = { message, ...(seconds != null ? { resetsInSeconds: seconds, nextAt: new Date(now + seconds * 1000).toISOString() } : {}) };
+    return { code: AGY_EXIT.limit, out: '', err: `quota: ${message}${quota.nextAt ? ` (resets at ${quota.nextAt})` : ''}\n`, quota };
+  }
   if (data?.denied_actions?.length || /no output produced/i.test(result.stderr)) return { code: 3, out: '', err: `denied: ${data?.denied_actions?.map(a => a.display_name || a.action || String(a)).join(', ') || 'no output produced'}\n` };
   const structured = data?.structured_output;
   const hasStructured = structured != null && (typeof structured !== 'object' ? String(structured).trim().length > 0 : Object.keys(structured).length > 0);
@@ -94,23 +162,25 @@ export function classifyAgy(result, schema = false) {
   if (result.code !== 0 || result.timedOut || data?.status !== 'SUCCESS' || data?.error || !(schema ? hasStructured : response || hasStructured)) {
     return { code: 1, out: '', err: `${result.timedOut ? 'agy timed out' : data?.error || result.stderr || 'agy failed: expected SUCCESS with non-empty output'}\n` };
   }
-  return { code: 0, out: (schema || !response ? JSON.stringify(structured) : data.response).trimEnd() + '\n', err: '' };
+  const out = (schema || !response ? JSON.stringify(structured) : data.response).trimEnd() + '\n';
+  // A filled structured_output is the requested structure, so only prose replies are checked for plans.
+  const plan = hasStructured ? null : planOnly(response, { minChars });
+  // The reply is kept on stdout so nothing is lost if the check is wrong; the exit code says it is not an answer.
+  if (plan) return { code: AGY_EXIT.plan_only, out, err: `plan: agy replied with a plan or a question instead of the answer (${plan})\n`, plan };
+  return { code: 0, out, err: '' };
 }
-export async function agyJob(prompt, opts = {}) {
-  const timeout = positive(opts.timeout ?? 600, 'timeout');
-  const args = ['-p', opts['no-preamble'] ? prompt : `${preamble}\n\n${prompt}`, '--mode', 'plan', '--output-format', 'json', '--print-timeout', `${timeout}s`];
-  if (opts.model) args.push('--model', opts.model);
-  if (opts['json-schema']) args.push('--json-schema', opts['json-schema']);
-  for (const dir of opts['add-dir'] ?? []) args.push('--add-dir', path.resolve(dir));
-  try { return classifyAgy(await capture(resolveTool('agy'), args, { timeout: timeout * 1000 }), Boolean(opts['json-schema'])); }
+export async function agyJob(prompt, opts = {}, { run = capture } = {}) {
+  const command = agyCommand(prompt, opts);
+  const minChars = opts['min-chars'] === undefined ? undefined : positive(opts['min-chars'], 'min-chars');
+  try { return classifyAgy(await run(resolveTool('agy'), command.args, { input: command.input, timeout: command.timeout * 1000 }), Boolean(opts['json-schema']), { minChars }); }
   catch (e) { return { code: 1, out: '', err: e.message + '\n' }; }
 }
-export async function agyRun(argv) {
-  const opts = CLI('agy-run <prompt-file> [--model M] [--add-dir D]... [--json-schema S] [--timeout 600] [--no-preamble]', argv,
-    { values: ['model', 'json-schema', 'timeout'], repeat: ['add-dir'], booleans: ['no-preamble'] });
+export async function agyRun(argv, options = {}) {
+  const opts = CLI('agy-run <prompt-file> [--model M] [--add-dir D]... [--json-schema S] [--timeout 600] [--min-chars N] [--stdin] [--no-preamble]', argv,
+    { values: ['model', 'json-schema', 'timeout', 'min-chars'], repeat: ['add-dir'], booleans: ['no-preamble', 'stdin'] });
   if (!opts) return 0;
   if (opts._.length !== 1) throw new Error('Provide one prompt file');
-  const result = await agyJob(fs.readFileSync(opts._[0], 'utf8'), opts);
+  const result = await agyJob(fs.readFileSync(opts._[0], 'utf8'), opts, options);
   process.stdout.write(result.out); process.stderr.write(result.err); return result.code;
 }
 export const grokPreamble = "Read files only. Never edit files or run shell commands: this session can't, and trying ends the job.";
@@ -266,8 +336,8 @@ export async function imageApiRun(argv, { env = process.env, stdout = text => pr
   return { done: 0, failed: 1, denied: 3, limit: 4, rate_limited: 5 }[result.outcome] ?? 1;
 }
 export async function agyFan(argv) {
-  const opts = CLI('agy-fan <prompt-file> (--target MODEL... | --n N [--model M]) [--max 4] [--timeout 600] [--add-dir D] [--json-schema S] [--no-preamble]', argv,
-    { values: ['n', 'model', 'max', 'timeout', 'json-schema'], repeat: ['target', 'add-dir'], booleans: ['no-preamble'] });
+  const opts = CLI('agy-fan <prompt-file> (--target MODEL... | --n N [--model M]) [--max 4] [--timeout 600] [--add-dir D] [--json-schema S] [--min-chars N] [--stdin] [--no-preamble]', argv,
+    { values: ['n', 'model', 'max', 'timeout', 'json-schema', 'min-chars'], repeat: ['target', 'add-dir'], booleans: ['no-preamble', 'stdin'] });
   if (!opts) return 0;
   if (opts._.length !== 1 || Boolean(opts.target) === Boolean(opts.n) || (opts.target && opts.model)) throw new Error('Provide one prompt file and either repeated --target MODEL or --n N [--model M]');
   const targets = opts.target ?? Array(positive(opts.n, 'n')).fill(opts.model);

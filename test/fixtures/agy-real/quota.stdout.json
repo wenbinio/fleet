@@ -1,0 +1,1 @@
+{"conversation_id":"81e0a723-3f00-438f-bd36-dd084a2c0621","status":"ERROR","response":"","error":"Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h35m25s.","duration_seconds":0,"num_turns":1,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"finished_reason":"error"}

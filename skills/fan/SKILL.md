@@ -30,5 +30,5 @@ api:free api:free api:free`. With no targets, use three free api models from dif
 Keep each answer as written. Then give: where they agree, where they disagree, claims none of them supports, and
 the best-supported answer. Attribute every substantive difference to its target: backend and the model that
 actually answered (the free router picks one per call). List failed targets: a `denied` agy or grok job did nothing
-(both exit 0 on refusals; the runner catches it). An `empty`, `rate_limited` or `daily_limit` api job is a failure
+(both exit 0 on refusals; the runner catches it), and a `plan_only` agy job sent a plan or a question instead. An `empty`, `rate_limited` or `daily_limit` api job is a failure
 too; never refill its slot with a paid model or a guess. Give the total api cost.

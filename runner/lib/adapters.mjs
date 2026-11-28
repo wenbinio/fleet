@@ -135,10 +135,21 @@ export const ADAPTERS = {
   },
   agy: {
     defaults: { model: "gemini-4-hydrogen" },
-    allowed: ["cwd", "model", "addDirs", "jsonSchema", "noPreamble"], maxLive: 4, deniedCodes: [3],
+    allowed: ["cwd", "model", "addDirs", "jsonSchema", "noPreamble", "minChars"], maxLive: 4, deniedCodes: [3],
     outputFile: "answer.txt",
-    command: (run, { directory, repo }) => runner(repo, "agy", [prompt(directory), "--model", run.model, ...(run.cwd ? ["--add-dir", run.cwd] : []), ...dirs(run), ...(run.jsonSchema ? ["--json-schema", run.jsonSchema] : []), ...(run.noPreamble ? ["--no-preamble"] : [])]),
-    parse: ({ directory, exitCode }) => ({ answer: fs.readFileSync(path.join(directory, "answer.txt"), "utf8"), ...(exitCode === 4 ? { status: "limit" } : {}) }),
+    validate(opts) { if (opts.minChars !== undefined && (!Number.isSafeInteger(opts.minChars) || opts.minChars < 1)) throw new Error("minChars must be a positive integer"); },
+    command: (run, { directory, repo }) => runner(repo, "agy", [prompt(directory), "--model", run.model, ...(run.cwd ? ["--add-dir", run.cwd] : []), ...dirs(run), ...(run.jsonSchema ? ["--json-schema", run.jsonSchema] : []), ...(run.minChars ? ["--min-chars", String(run.minChars)] : []), ...(run.noPreamble ? ["--no-preamble"] : [])]),
+    parse: ({ directory, exitCode, stderr }) => {
+      const answer = fs.readFileSync(path.join(directory, "answer.txt"), "utf8"), note = stderr.split(/\r?\n/).find(line => /^(?:quota|plan): /.test(line)) ?? stderr.trim();
+      // agy-run exit 4 prints "quota: <message> (resets at <ISO>)"; callers schedule a retry from nextAt.
+      if (exitCode === 4) {
+        const nextAt = /\(resets at (\d{4}-\d\d-\d\dT[\d:.]+Z)\)/.exec(note)?.[1];
+        return { answer: "", status: "limit", error: note, metadata: nextAt ? { nextAt } : {} };
+      }
+      // Exit 6: a plan or a question instead of the answer. The reply stays in answer.txt for inspection.
+      if (exitCode === 6) return { answer, status: "plan_only", error: note };
+      return { answer };
+    },
     transcript: textTranscript,
   },
   deepseek: {
@@ -342,4 +353,4 @@ ADAPTERS.local = {
 for (const [backend, adapter] of Object.entries(ADAPTERS)) if (supportsEffort(backend)) adapter.allowed.push("effort");
 export const BACKENDS = Object.keys(ADAPTERS);
 export const ASK_KEYS = [...new Set(["backend", "prompt", "promptFile", ...Object.values(ADAPTERS).flatMap(a => a.allowed)])];
-export const TERMINAL_STATUSES = new Set(["done", "failed", "denied", "interrupted", "lost", "empty", "rate_limited", "daily_limit", "signed_out", "limit", "paced", "gpu_busy"]);
+export const TERMINAL_STATUSES = new Set(["done", "failed", "denied", "plan_only", "interrupted", "lost", "empty", "rate_limited", "daily_limit", "signed_out", "limit", "paced", "gpu_busy"]);

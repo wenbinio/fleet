@@ -23,7 +23,8 @@ file outside the target repo and pass `promptFile`. Never ask a worker to run te
   (Hydrogen, fast, on every plan); pass `gemini-4-argon` for a harder question. The runner
   adds the no-shell line ("use only your file-reading tool… never run shell commands"); keep it, because Gemini
   reaches for the shell and gets denied. Point it at folders with `addDirs`/`cwd`. Use `jsonSchema` for
-  structured output. At most 4 agy jobs at once. Argon works here too (`gemini-4-argon-low|medium|high`; Low and
+  structured output; `minChars` turns a too-short reply into `plan_only`. Long prompts are fine (the runner sends
+  anything over 16,000 characters on stdin). At most 4 agy jobs at once. Argon works here too (`gemini-4-argon-low|medium|high`; Low and
   High tested 2026-10-31), but use it only when Lok asks for Argon.
 - **grok is read-only too.** Its sandbox doesn't work on Windows, so the runner removes its shell and write tools.
   Default model `grok-4.7`. Each call costs tens of thousands of tokens, so ask everything in one prompt. To
@@ -78,7 +79,10 @@ only on delegate runs.
 - `empty` (api): the model returned no answer; its reasoning is saved separately. `rate_limited` and `daily_limit`
   (api): say so, and never switch to a paid model to get around them.
 - `failed`, `lost` or `interrupted`: say so, with the error. An empty answer is a failure, not a result.
-- `limit`: quota or balance is exhausted; report it without retrying or substituting a paid model.
+- `limit`: quota or balance is exhausted; report it without retrying or substituting a paid model. agy limits carry
+  `nextAt`, the UTC time its quota resets: give it, and retry only after it.
+- `plan_only` (agy): it sent a plan, a question or a request to approve instead of the answer. Its reply is in
+  the answer for you to read, but it is not the answer. Ask again with the plan folded into the prompt, or say so.
 - A codex `done` can still mean "I couldn't do it". Read the answer, and for edits check `git status` and the diff
   yourself before calling it done.
 - Say which backend and model answered (for api, the model that actually answered, and the cost). Keep an answer

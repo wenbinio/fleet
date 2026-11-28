@@ -41,14 +41,18 @@ Cancellation and timeout take precedence. Remaining outcomes use this order:
 
 | Signal | Outcome / behavior |
 |---|---|
+| `Individual quota reached` (agy 1.5.19, exit 3) or another quota message | `limit` (agy-run exit 4); `Resets in 4h23m0s` becomes `nextAt` |
 | Non-empty denied_actions or stderr containing `no output produced` | `denied`; names display_name/action when available |
 | Invalid JSON in json/stream-json mode | `error`: `invalid agy JSON output`; empty response, no raw fallback |
 | Nonzero exit, execution error, status ERROR, or structured error | Classify error text plus stderr as `quota`, `auth`, or `error` |
 | Exit 0, status SUCCESS, and non-empty trimmed response or present structured_output | `ok`; structured_output presence includes null/false |
+| …but a prose reply that links `implementation_plan.md`, asks for approval, or (short) asks whether to proceed | `plan_only` (agy-run exit 6); the reply is kept as the answer text |
 | Empty response with no other signal | `error`: `empty agy response` |
 | Non-empty response without status SUCCESS | `error`: `agy status is not SUCCESS` |
 
-JSON mode requires one complete JSON object. Stream-json requires every nonblank line to be a JSON object and the final event to carry SUCCESS for a successful result. Real streaming captures have not been supplied; that path is tested synthetically. Raw-stdout fallback is available only with explicit outputFormat text. Denials, execution errors, quota and auth still apply to text mode.
+Prompts over 16,000 characters are sent on stdin with `--input-format stream-json --output-format stream-json`; the final `{"event":"result","result":{…}}` event is read like the json object (real captures in `test/fixtures/agy-real/`, 2026-11-28).
+
+JSON mode requires one complete JSON object. Stream-json requires every nonblank line to be a JSON object and the final event to carry SUCCESS for a successful result. Real stream-json captures (success and quota) were added on 2026-11-28. Raw-stdout fallback is available only with explicit outputFormat text. Denials, execution errors, quota and auth still apply to text mode.
 
 `usage` is retained as `stats`. `tokensFrom` exposes inputTokens, outputTokens and (when present) thinkingTokens. Thinking is reported separately, not added to outputTokens: in the captures, total_tokens equals input_tokens plus output_tokens even when thinking_tokens is nonzero. Cache reads and original totals remain available in stats. Account and report totals use input/output without double counting thinking.
 
@@ -56,10 +60,10 @@ JSON mode requires one complete JSON object. Stream-json requires every nonblank
 
 agy supports **plan mode only** in Fleet. Code/default requests are rejected; no edit approval or permission-bypass flags are emitted. Batch/dispatch refuses agy up front, and auto code tasks consider Gemini only.
 
-The default `agyPlanPreamble` is exactly:
+The preamble `agy-run` prepends (0.16.2) is exactly:
 
 ```text
-Use only your file-reading tool to open files. Never run shell or terminal commands.
+Use only your file-reading tool to open files. Never run shell or terminal commands. Give your complete answer in this reply: do not write an implementation plan, ask for approval or ask questions first.
 ```
 
 It is prepended with a blank line. Set it to an empty string in config.json to disable it. The READY check defaults to gemini-4-hydrogen (override with --model) and ignores case and trailing punctuation. Gemini's READY comparison stays exact after trimming.

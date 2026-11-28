@@ -1,6 +1,6 @@
 # Fleet
 
-Version **0.16.1**
+Version **0.16.2**
 
 ## New device, in three steps
 

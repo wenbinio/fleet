@@ -1,7 +1,9 @@
 # Antigravity CLI (`agy`)
 
 Google's Antigravity CLI, one binary. Installed under `%LOCALAPPDATA%\agy\bin\agy.exe` and usually on PATH.
-Tested here on 1.4.2 (2026-10-18).
+Tested here on 1.4.2 (2026-10-18); prompt transport, quota and plan-mode handling checked on 1.5.19 (2026-11-28).
+It updates itself: `agy --version` can change between two calls, and `node install.mjs --plan` shows the version it
+found. There is one binary on this PC; fleet resolves it from PATH (or `tools.agy` in config.json).
 
 ## Use it for
 
@@ -17,6 +19,24 @@ agy -p "<prompt>" --mode plan --model gemini-4-hydrogen --add-dir <dir> \
 ```
 
 Or use `bin/agy-run`, which does the checks below for you, and `bin/agy-fan` to run several at once.
+`agy-run` exits 0 with an answer, 1 on an error, 3 when agy denied a tool, 4 when the quota is used up (stderr
+`quota: <message> (resets at <UTC ISO time>)`) and 6 when agy sent a plan or a question instead of the answer
+(stderr `plan: …`; the reply is still on stdout). `--min-chars N` also counts a shorter reply as 6.
+
+### Long prompts go on stdin
+
+Windows caps a command line at 32,767 characters, so a ~150 KB prompt passed to `-p` fails with
+`spawn ENAMETOOLONG` before agy starts. agy ignores stdin in text mode (`-p -` is the prompt "-"); it reads it only
+as stream-json:
+
+```bash
+agy --input-format stream-json --output-format stream-json --mode plan --model gemini-4-neon-high --add-dir <dir>
+# stdin, one line: {"event":"user","message":{"content":"<the whole prompt>"}}
+```
+
+The output is a stream of events ending in `{"event":"result","result":{…}}`, whose `result` has the same fields
+as `--output-format json` (including `structured_output` with `--json-schema`). `agy-run` switches to this for
+prompts over 16,000 characters (`--stdin` forces it); a 153 KB prompt answered correctly this way on 1.5.19.
 
 - `--mode plan` is read-only. Asked to write a file, it only drafts a plan.
 - `agy models` lists the model ids your plan can use. On this PC (agy 1.5.9, 2026-11-16): `gemini-4-hydrogen-low|medium|high|xhigh`,
@@ -46,7 +66,19 @@ Or use `bin/agy-run`, which does the checks below for you, and `bin/agy-fan` to 
    `~/.gemini/antigravity-cli/settings.json`. Start every prompt with
    `Use only your file-reading tool to open files. Never run shell or terminal commands.` (`agy-run` does).
    Claude models in agy don't need it. Don't use `--dangerously-skip-permissions`.
-3. **One login for the whole machine.** Parallel jobs work fine (six at once tested), but they share one quota,
+3. **`--mode plan` is Antigravity's plan workflow.** Left to itself it may research, write an
+   `implementation_plan.md` artifact and end with "approve the plan and I will output…", exit 0 and status SUCCESS.
+   `agy-run`'s preamble now also says "Give your complete answer in this reply: do not write an implementation
+   plan, ask for approval or ask questions first", and `agy-run` exits 6 (`plan_only` in fleet) when a reply links
+   `implementation_plan.md`, asks for approval, or (when short) asks whether to proceed. A reply with filled
+   `structured_output` is never flagged. Real capture: `test/fixtures/agy-real/plan-question.stdout.json`.
+4. **Quota exhaustion exits 3, like nothing else.** agy prints
+   `error: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h23m0s.`
+   and an `AGY_ERROR` line (`RESOURCE_EXHAUSTED`, 429) on stderr, with status ERROR and empty output. `agy-run`
+   turns it into exit 4 with the reset time; fleet reports `limit` with `nextAt`. All Gemini models share one
+   5-hour and one weekly quota (Claude and GPT models in agy have their own); `agy -p "/usage" --output-format json`
+   shows both without spending any.
+5. **One login for the whole machine.** Parallel jobs work fine (six at once tested), but they share one quota,
    and you can't pool accounts.
 
 ## Plugin

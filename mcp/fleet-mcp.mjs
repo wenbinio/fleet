@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { enabledBackends, assertEnabled } from "../runner/lib/profile.mjs";
-import { ADAPTERS } from "../runner/lib/adapters.mjs";
+import { ADAPTERS, TERMINAL_STATUSES as TERMINAL_JOB_STATUSES } from "../runner/lib/adapters.mjs";
 import { assertOrchestrator } from "../core/lib/worker.mjs";
 import { EFFORT_DESCRIPTION, validateEffort } from "../core/lib/effort.mjs";
 
@@ -25,7 +25,7 @@ const TRUNCATION_NOTE = "\n\n[Transcript truncated to 40000 characters.]";
 const str = { type: "string" };
 const runSchema = objectSchema({ runId: str }, ["runId"]);
 export const TOOLS = [
-  { name: "fleet_ask", description: "Start a backend job and return its wait command.", inputSchema: objectSchema({ backend: { enum: BACKENDS }, prompt: str, promptFile: str, cwd: { type: "string", description: "Absolute folder the worker runs in." }, model: str, timeout: { type: "number", exclusiveMinimum: 0, description: "Seconds; local/vibe default 1200, chatgpt 1800." }, keepChat: { type: "boolean" }, effort: { type: "string", description: EFFORT_DESCRIPTION }, readOnly: { type: "boolean" }, addDirs: { type: "array", items: str }, jsonSchema: str, noPreamble: { type: "boolean" }, resume: { type: "string", description: "Earlier runId to continue." }, provider: str, n: { type: "integer", minimum: 1, maximum: 10 }, resolution: str, aspect_ratio: str, size: str, quality: str, output_format: { enum: ["png", "jpeg", "webp", "svg"] }, background: { enum: ["auto", "transparent", "opaque"] }, maxTurns: { type: "integer", minimum: 1, maximum: 200 }, maxTokens: { type: "integer", minimum: 1 }, maxCostUsd: { type: "number", minimum: 0 }, system: { type: "string", description: "System-prompt file path." }, images: { type: "array", items: str, description: "Absolute reference images." }, outDir: str, files: { type: "array", items: str, description: "Absolute paths sent to the advisor." }, lokAsked: { type: "boolean", description: "True only when Lok asked for Argon." }, engine: { enum: ["sao", "moss"] }, seconds: { type: "number", minimum: 0.5, maximum: 47 }, takes: { type: "integer", minimum: 1, maximum: 5 }, seed: { type: "integer" }, music: { type: "boolean" } }, ["backend"]) },
+  { name: "fleet_ask", description: "Start a backend job and return its wait command.", inputSchema: objectSchema({ backend: { enum: BACKENDS }, prompt: str, promptFile: str, cwd: { type: "string", description: "Absolute folder the worker runs in." }, model: str, timeout: { type: "number", exclusiveMinimum: 0, description: "Seconds; local/vibe default 1200, chatgpt 1800." }, keepChat: { type: "boolean" }, effort: { type: "string", description: EFFORT_DESCRIPTION }, readOnly: { type: "boolean" }, addDirs: { type: "array", items: str }, jsonSchema: str, noPreamble: { type: "boolean" }, minChars: { type: "integer", minimum: 1 }, resume: { type: "string", description: "Earlier runId to continue." }, provider: str, n: { type: "integer", minimum: 1, maximum: 10 }, resolution: str, aspect_ratio: str, size: str, quality: str, output_format: { enum: ["png", "jpeg", "webp", "svg"] }, background: { enum: ["auto", "transparent", "opaque"] }, maxTurns: { type: "integer", minimum: 1, maximum: 200 }, maxTokens: { type: "integer", minimum: 1 }, maxCostUsd: { type: "number", minimum: 0 }, system: { type: "string", description: "System-prompt file path." }, images: { type: "array", items: str, description: "Absolute reference images." }, outDir: str, files: { type: "array", items: str, description: "Absolute paths sent to the advisor." }, lokAsked: { type: "boolean", description: "True only when Lok asked for Argon." }, engine: { enum: ["sao", "moss"] }, seconds: { type: "number", minimum: 0.5, maximum: 47 }, takes: { type: "integer", minimum: 1, maximum: 5 }, seed: { type: "integer" }, music: { type: "boolean" } }, ["backend"]) },
   { name: "fleet_runs", description: "List recent jobs, batches and delegates.", inputSchema: objectSchema({ limit: { type: "integer", minimum: 1, default: 20 }, backend: { enum: BACKENDS } }) },
   { name: "fleet_run", description: "Read one run's results and answer.", inputSchema: runSchema },
   { name: "fleet_transcript", description: "Read a run or batch task transcript.", inputSchema: objectSchema({ runId: str, taskId: str }, ["runId"]) },
@@ -300,7 +300,7 @@ export async function callTool(name, rawArguments, { env = process.env, dataDir,
     const source = await transcriptSource(directory, run, { env });
     const tail = source.format === "text" ? await readTail(path.join(directory, "answer.txt"), 2000) : "";
     const beats = source.format === "text" ? (tail ? [oneLine(tail)] : []) : await eventBeats(source.file, 10);
-    return { value: { runId: run.runId, backend: run.backend, model: run.model, status: run.status, ...(run.phase ? { phase: run.phase } : {}), ...(run.notice ? { notice: run.notice } : {}), elapsedSeconds: Math.max(0, Math.floor((Date.parse(run.endedAt ?? new Date().toISOString()) - Date.parse(run.startedAt)) / 1000)), beats: beats.slice(-10) }, json: true };
+    return { value: { runId: run.runId, backend: run.backend, model: run.model, status: run.status, ...(run.phase ? { phase: run.phase } : {}), ...(run.notice ? { notice: run.notice } : {}), ...(TERMINAL_JOB_STATUSES.has(run.status) && run.status !== "done" && typeof run.error === "string" ? { error: run.error.slice(0, 500) } : {}), ...(run.nextAt ? { nextAt: run.nextAt } : {}), elapsedSeconds: Math.max(0, Math.floor((Date.parse(run.endedAt ?? new Date().toISOString()) - Date.parse(run.startedAt)) / 1000)), beats: beats.slice(-10) }, json: true };
   }
   if (name === "fleet_transcript") {
     if (storedKind(kind) && kind !== "ask") return { value: capText(operationTranscript(directory, readAsk(directory))), json: false };
@@ -338,7 +338,7 @@ async function handleMessage(message) {
     result(message.id, {
       protocolVersion: SUPPORTED_PROTOCOL_VERSIONS.includes(message.params?.protocolVersion) ? message.params.protocolVersion : SUPPORTED_PROTOCOL_VERSIONS[0],
       capabilities: { tools: {} },
-      serverInfo: { name: "fleet", version: "0.16.1" },
+      serverInfo: { name: "fleet", version: "0.16.2" },
     });
     return;
   }

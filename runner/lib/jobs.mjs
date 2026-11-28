@@ -236,7 +236,7 @@ export async function waitRuns(ids, { dataDir, env = process.env, timeout, pollM
       const kind = kindOf(directory);
       const run = storedKind(kind) ? readAsk(directory) : readJson(path.join(directory, kind === "delegate" ? "state.json" : "results.json"));
       const status = run.status ?? (run.complete ? "done" : "running");
-      return { runId: run.runId ?? path.basename(directory), kind, backend: run.backend ?? (storedKind(kind) ? null : "codex"), model: run.model ?? null, status, ...(status !== "done" && typeof run.error === "string" ? { error: run.error.slice(0, 500) } : {}), ...(run.notice ? { notice: run.notice } : {}), ...(run.files ? { files: run.files } : {}), ...(run.result ?? {}), durationMs: run.durationMs ?? (run.startedAt ? Date.now() - Date.parse(run.startedAt) : null), ...(run.result ? {} : { answer: answerOf(directory, 6000, true) }) };
+      return { runId: run.runId ?? path.basename(directory), kind, backend: run.backend ?? (storedKind(kind) ? null : "codex"), model: run.model ?? null, status, ...(status !== "done" && typeof run.error === "string" ? { error: run.error.slice(0, 500) } : {}), ...(run.notice ? { notice: run.notice } : {}), ...(run.nextAt ? { nextAt: run.nextAt } : {}), ...(run.files ? { files: run.files } : {}), ...(run.result ?? {}), durationMs: run.durationMs ?? (run.startedAt ? Date.now() - Date.parse(run.startedAt) : null), ...(run.result ? {} : { answer: answerOf(directory, 6000, true) }) };
     });
     for (const row of rows) if (row.status === "waiting_for_lok" && !notified.has(row.runId)) { notified.add(row.runId); warn(`${row.runId}: ${row.notice}`); }
     if (rows.every(r => TERMINAL_STATUSES.has(r.status))) return rows;
