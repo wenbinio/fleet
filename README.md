@@ -2,13 +2,26 @@
 
 Version **0.16.2**
 
+Run a task across several model providers, compare their answers and inspect the history from one MCP server. For code changes, Fleet can give each task its own Git worktree and require an independent review of the result.
+
+[Setup](#new-device-in-three-steps) · [Claude Code commands](#quickstart) · [Review a change](docs/recipes/review-local-shot.md) · [Run the tests](#development)
+
 ## New device, in three steps
 
-1. Install Node 24 LTS or newer and git, then `git clone https://github.com/wenbinio/fleet.git` (private). Prefer an even-numbered LTS release.
-2. Tell any agent (Claude Code, Codex, Grok…): "read AGENTS.md in the fleet folder and set fleet up". It runs
-   `node install.mjs --plan`, applies the safe part, and hands you one short list: sign-ins, the OpenRouter key
-   (hidden prompt), optional sound downloads.
-3. Do that list, then let it rerun the plan until everything says `done`.
+1. Install Git and Node.js 24 or newer. Clone the repository and open it.
+
+   ```sh
+   git clone https://github.com/wenbinio/fleet.git
+   cd fleet
+   ```
+
+2. Preview configuration for a minimal Codex setup. Review which tools Fleet found and which changes it proposes.
+
+   ```sh
+   node install.mjs --plan --profile minimal --host codex
+   ```
+
+3. To use that configuration, run `node install.mjs --apply --profile minimal --host codex`. Complete any provider sign-ins yourself, then repeat the preview to verify the setup. For Claude Code, see the [plugin commands](#quickstart).
 
 Lost a subscription? `node install.mjs --apply --off grok`. Moving harness? `--apply --host codex`.
 
@@ -109,68 +122,38 @@ you describe work
                        └─ only approved branches integrate → one staged, verified diff in your tree
 ```
 
-## Why this instead of…
-
-**…just telling Codex to do it?** A bare `codex exec` gives you code and a hope. Fleet gives you code plus an independent, adversarial gate: the reviewer trusts only the diff, re-runs the tests itself, and rejects scope creep — and the SHA-keyed merge guard blocks any `codex/*` branch from merging through Claude's tools until that gate has recorded an `approve` for the branch's exact tip. Work that fails verification is parked on its branch, not silently merged.
-
-**…[scasella/claude-dynamic-workflows-codex](https://github.com/scasella/claude-dynamic-workflows-codex)?** That project — whose app-server transport this one vendors, with attribution intact — is a general workflow-DSL runtime for running fleets of Codex workers over research, triage, and brainstorm tasks. Fleet is narrower and git-native: it is a code-**delivery** pipeline. Isolated worktrees per task, mandatory independent verification, adversarial review, SHA-keyed merge gating, and stage-ladder integration that lands a clean diff in your tree. It answers a different question — not "how do I orchestrate Codex workers?" but "how do I let an LLM write code into my repo without trusting a word of it?"
-
-Nobody else in this niche treats the model's output as an untrusted supply chain. That is the whole point.
-
 ## Quickstart
 
-Three commands in Claude Code get you from zero to dispatching:
+For the Claude Code plugin, run these commands in an interactive session.
 
 ```text
-/plugin marketplace add wenbinio/claudeorchestratortocodex
-/plugin install fleet@wenbinio
+/plugin marketplace add wenbinio/fleet
+/plugin install fleet@agent-toolkit
 /fleet:setup
 ```
 
-The `/plugin` commands need an **interactive** Claude Code session (or use the desktop app's Plugins browser: Code tab → **+** → Plugins — no terminal needed). If the new skills don't appear immediately after install, run `/reload-plugins` or start a fresh session.
+The [marketplace manifest](.claude-plugin/marketplace.json) names the marketplace `agent-toolkit`. Run `/reload-plugins` if the commands have not appeared yet.
 
-For everyday work, delegate one task live and steer it mid-flight:
-
-```text
-/fleet:delegate refactor the parser to use dataclasses — watch it work, steer it mid-flight
-```
-
-Use dispatch when you want a batch:
-
-```text
-/fleet:dispatch
-```
-
-### Quick single-task use
-
-```text
-/fleet:solo fix the failing date parse in utils/dates.py
-```
-
-`solo` trades the multi-branch ladder for speed; review stays on by default.
-
-The three tiers are: `delegate` (live, steerable, your tree, you review) / `solo` (isolated, verified, adversarially reviewed) / `dispatch` (parallel batches, full pipeline).
-
-`setup` runs once per machine: it discovers your Codex CLI, verifies non-interactive auth **and successful shell execution**, probes the runner backend, and writes the passing worker settings to machine-local config in the plugin data directory. `dispatch` plans the tasks, runs the fleet, records verdicts, and integrates only approved branches.
+| Task | Example | What to expect |
+| --- | --- | --- |
+| Ask one model | `/fleet:ask codex explain the date parser` | A single job with a transcript |
+| Compare answers | `/fleet:fan codex grok` | Several models answer the same read-only prompt |
+| Work in your checkout | `/fleet:delegate codex simplify the date parser` | Steer a live session and review the changes yourself |
+| Work in isolation | `/fleet:dispatch codex fix the failing date parser test` | A separate worktree, verification and independent review |
 
 ## Requirements
 
-- Claude Code
-- Codex CLI — installed through the desktop app, or with `npm i -g @openai/codex`
-- A ChatGPT login, or an `OPENAI_API_KEY`
-- Git
-- Node ≥ 18 (optional but recommended — enables the runner and its app-server backend; without it the plugin falls back to Agent-tool orchestration of the same pipeline)
-
-Without any Codex auth at all, the plugin still runs: it falls back to Claude subagents implementing the tasks under the *same* worktree, verification, review, and integration pipeline.
+- Git and Node.js 24 or newer, as specified in [package.json](package.json).
+- An MCP client or the standalone runner. The slash commands above use Claude Code.
+- Sign-in or an API key for each provider you enable. The `delegate` and `dispatch` skills use Codex. Live delegation also needs its app-server transport.
 
 ## Architecture at a glance
 
-- **Four skills** — `delegate` (live, in your tree), `solo` (isolated + verified + reviewed), `dispatch` (parallel batches), and `setup` (once-per-machine bootstrap).
-- **One runner-first lifecycle** (`runner/task-runner.mjs`): worktree → Codex turn(s) → quiescence → verify → one correction round → checked commit → transcript. Two transports sit behind it — **app-server** (sessionful Codex threads over `codex app-server` JSON-RPC; selected when Node ≥ 18 and the probe passes) and **exec** (`codex exec` shelling). The former Workflow-tool engine survives only as `docs/reference/v2-workflow-engine.js`, a historical, non-normative reference.
-- **Two agents** — `codex-driver` (orchestrates and verifies, never edits source itself) and `fleet-reviewer` (adversarial; tools mechanically restricted to no-write; must re-run verify).
-- **One merge-guard hook** (`Bash` + `PowerShell` scripts) — a PreToolUse seatbelt that blocks Claude-tool merges of `codex/*` branches whose tip SHA has no recorded `approve`.
-- **Persistent data-directory state** — `config.json`, `fleet-log.jsonl`, `approved.json`, and per-worker files under `transcripts/`, all outside your repo.
-- **Vendored third-party code** under `vendor/` (see its `NOTICE.md`).
+- [MCP server](mcp/fleet-mcp.mjs) exposes tools for the enabled backends.
+- [Skills](skills/) define the workflows for setup, single jobs, comparisons, live coding and isolated changes.
+- [Task runner](runner/task-runner.mjs) manages worktrees, execution, verification and transcripts for dispatched tasks.
+- [Review and integration](skills/dispatch/SKILL.md) records a verdict for the reviewed commit. The [merge guard](#the-merge-guard) checks that verdict for supported merge commands.
+- [Attribution](#attribution) documents the vendored transport.
 
 ### How work lands: the stage ladder
 
@@ -192,7 +175,14 @@ Bundled plugins and `[mcp_servers.node_repl]` can start `node_repl.exe`; Windows
 
 ### MCP surface
 
-The plugin ships a zero-dependency Node ≥ 18 MCP server that loads automatically, including in cloud sandboxes. Its six tools list fleet runs (`fleet_runs`), summarize one run (`fleet_run`), read a task transcript (`fleet_transcript`), show delegate state and recent event beats (`delegate_status`), queue steering (`delegate_steer`), and request interruption (`delegate_interrupt`). The server touches only the local plugin data directory and needs no credentials.
+Use Node.js 24 or newer. The [server](mcp/fleet-mcp.mjs) exposes the following tools according to your profile and worker permissions.
+
+| Purpose | Tools |
+| --- | --- |
+| Check available models and sign-ins | `fleet_accounts` |
+| Start work and inspect a run | `fleet_ask`, `fleet_runs`, `fleet_run`, `fleet_status`, `fleet_transcript` |
+| Steer or stop a running job | `fleet_steer`, `fleet_interrupt` |
+| Review code and check a deployment | `fleet_review`, `fleet_shot`, `fleet_deploy_wait` |
 
 ## The merge guard
 
@@ -204,10 +194,10 @@ Cloud sessions cannot run `/plugin`. To expose Fleet to claude.ai/code sessions,
 
 ```json
 {
-  "enabledPlugins": { "fleet@wenbinio": true },
+  "enabledPlugins": { "fleet@agent-toolkit": true },
   "extraKnownMarketplaces": {
-    "wenbinio": {
-      "source": { "source": "github", "repo": "wenbinio/claudeorchestratortocodex" }
+    "agent-toolkit": {
+      "source": { "source": "github", "repo": "wenbinio/fleet" }
     }
   }
 }
@@ -221,13 +211,11 @@ Codex worker usage bills to your OpenAI plan. Fleet runs also consume Claude tok
 
 ## Limitations & release status
 
-Honest about what has and hasn't been exercised by a real run:
-
 - **Untested at release:** the POSIX driver path, the second-Windows-machine path, and the cloud sandbox surface (including cloud merge-guard behavior). Those first runs *are* the validation for those environments.
 - The merge guard is advisory and covers only `git merge`/`git merge --squash` of `codex/*` through Claude's tools — rebase, cherry-pick, pull, and your own terminal are outside its scope by design.
 - Codex's sandbox cannot reliably run local toolchains, so **task specs must never ask Codex to run tests** — the driver verifies outside it. This is baked into the spec-writing rules.
 - The `exec` transport feeds the prompt via stdin/temp file (v0.4.1), so the Windows ~32 KB command-line cap no longer applies; the app-server transport sends prompts over JSON-RPC and is preferred when available.
-- Single-provider (Codex / `gpt-5.6-sol`). No Gemini/other-CLI support today.
+- For other model providers use `ask` or `fan`. The verified code dispatch workflow uses Codex.
 
 ## Development
 
